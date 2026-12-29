@@ -12,6 +12,7 @@
     <GarbageCollectionConserveMemory>9</GarbageCollectionConserveMemory>
     <AssemblyName>WDidUDo</AssemblyName>
     <RootNamespace>WDidUDo</RootNamespace>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <Version>1.1.0</Version>
     <Product>WDidUDo</Product>
     <Authors>Doshin-Yuukai</Authors>
@@ -25,6 +26,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Assets\app.ico">
+      <LogicalName>wwwroot/favicon.ico</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="wwwroot\**\*">
       <LogicalName>wwwroot/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>

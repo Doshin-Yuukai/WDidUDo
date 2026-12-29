@@ -1,7 +1,6 @@
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
-using System.Runtime.InteropServices;
+using System.Reflection;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using WDidUDo.Core;
@@ -10,11 +9,13 @@ using WinForms = System.Windows.Forms;
 namespace WDidUDo.Native;
 
 /// <summary>
-/// Manages the Windows system tray icon (NotifyIcon) and generates a crisp glossy-red
-/// GGST arcade ball-top icon for both the system tray and WPF window titlebar.
+/// Manages the Windows system tray icon (NotifyIcon) and window icon using the embedded
+/// multi-resolution WDidUDo application icon (Assets/app.ico -> wwwroot/favicon.ico).
 /// </summary>
 public sealed class TrayIconManager : IDisposable
 {
+    private const string EmbeddedIconResource = "wwwroot/favicon.ico";
+
     private readonly WinForms.NotifyIcon _notifyIcon;
     private readonly WinForms.ContextMenuStrip _menu;
     private readonly WinForms.ToolStripMenuItem _miShowOverlay;
@@ -33,9 +34,7 @@ public sealed class TrayIconManager : IDisposable
 
     public TrayIconManager(AppConfig initialConfig)
     {
-        using Bitmap bmp = CreateArcadeBallBitmap(64);
-        _trayIcon = CreateIconFromBitmap(bmp);
-        WindowIconSource = CreateImageSourceFromBitmap(bmp);
+        (_trayIcon, WindowIconSource) = LoadEmbeddedIcons();
 
         _menu = new WinForms.ContextMenuStrip();
 
@@ -103,7 +102,7 @@ public sealed class TrayIconManager : IDisposable
         _notifyIcon.ShowBalloonTip(
             2200,
             "WDidUDo 已最小化到托盘",
-            "全局按键监测与浮窗继续在后台运行，点击托盘红球图标可随时恢复控制台。",
+            "全局按键监测与浮窗继续在后台运行，点击托盘摇杆图标可随时恢复控制台。",
             WinForms.ToolTipIcon.Info);
     }
 
@@ -117,97 +116,37 @@ public sealed class TrayIconManager : IDisposable
         _trayIcon.Dispose();
     }
 
-    private static Bitmap CreateArcadeBallBitmap(int size)
+    private static (Icon TrayIcon, ImageSource WindowIcon) LoadEmbeddedIcons()
     {
-        var bmp = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using Graphics g = Graphics.FromImage(bmp);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(System.Drawing.Color.Transparent);
-
-        // Dark rounded square backing
-        using (var bgPath = CreateRoundedRect(new RectangleF(2, 2, size - 4, size - 4), size * 0.24f))
-        using (var bgBrush = new SolidBrush(System.Drawing.Color.FromArgb(245, 28, 34, 48)))
-        using (var borderPen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(210, 180, 186, 198), size * 0.045f))
+        Assembly asm = typeof(TrayIconManager).Assembly;
+        using Stream? rawStream = asm.GetManifestResourceStream(EmbeddedIconResource);
+        if (rawStream is not null)
         {
-            g.FillPath(bgBrush, bgPath);
-            g.DrawPath(borderPen, bgPath);
+            using var ms = new MemoryStream();
+            rawStream.CopyTo(ms);
+            byte[] icoBytes = ms.ToArray();
+
+            int smallSize = WinForms.SystemInformation.SmallIconSize.Width > 0
+                ? WinForms.SystemInformation.SmallIconSize.Width
+                : 16;
+
+            using var iconStream = new MemoryStream(icoBytes);
+            var trayIcon = new Icon(iconStream, new Size(smallSize, smallSize));
+
+            using var wpfStream = new MemoryStream(icoBytes);
+            var decoder = BitmapDecoder.Create(wpfStream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            BitmapFrame bestFrame = decoder.Frames
+                .OrderByDescending(f => f.PixelWidth <= 64 ? f.PixelWidth : 0)
+                .First();
+            bestFrame.Freeze();
+
+            return (trayIcon, bestFrame);
         }
 
-        // Glossy 3D orange-red arcade ball-top
-        float margin = size * 0.17f;
-        var ballRect = new RectangleF(margin, margin, size - margin * 2, size - margin * 2);
-        using (var path = new GraphicsPath())
-        {
-            path.AddEllipse(ballRect);
-            using var pgb = new PathGradientBrush(path)
-            {
-                CenterPoint = new PointF(ballRect.X + ballRect.Width * 0.34f, ballRect.Y + ballRect.Height * 0.30f),
-                CenterColor = System.Drawing.Color.FromArgb(255, 255, 245, 235),
-                SurroundColors = [System.Drawing.Color.FromArgb(255, 160, 20, 0)]
-            };
-            pgb.InterpolationColors = new ColorBlend
-            {
-                Positions = [0f, 0.35f, 0.72f, 1f],
-                Colors =
-                [
-                    System.Drawing.Color.FromArgb(255, 120, 12, 0),
-                    System.Drawing.Color.FromArgb(255, 226, 48, 12),
-                    System.Drawing.Color.FromArgb(255, 255, 145, 92),
-                    System.Drawing.Color.FromArgb(255, 255, 255, 255)
-                ]
-            };
-            g.FillEllipse(pgb, ballRect);
-        }
-
-        using (var rimPen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(220, 72, 10, 0), size * 0.03f))
-        {
-            g.DrawEllipse(rimPen, ballRect);
-        }
-
-        return bmp;
+        // Fallback if resource is ever absent
+        Icon fallback = (Icon)SystemIcons.Application.Clone();
+        var empty = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[4], 4);
+        empty.Freeze();
+        return (fallback, empty);
     }
-
-    private static GraphicsPath CreateRoundedRect(RectangleF rect, float radius)
-    {
-        float d = radius * 2;
-        var path = new GraphicsPath();
-        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
-
-    private static Icon CreateIconFromBitmap(Bitmap bmp)
-    {
-        nint hIcon = bmp.GetHicon();
-        try
-        {
-            using Icon temp = Icon.FromHandle(hIcon);
-            return (Icon)temp.Clone();
-        }
-        finally
-        {
-            DestroyIcon(hIcon);
-        }
-    }
-
-    private static ImageSource CreateImageSourceFromBitmap(Bitmap bmp)
-    {
-        using var ms = new MemoryStream();
-        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-        ms.Position = 0;
-
-        var img = new BitmapImage();
-        img.BeginInit();
-        img.CacheOption = BitmapCacheOption.OnLoad;
-        img.StreamSource = ms;
-        img.EndInit();
-        img.Freeze();
-        return img;
-    }
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool DestroyIcon(nint hIcon);
 }

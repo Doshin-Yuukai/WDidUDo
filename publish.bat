@@ -4,7 +4,7 @@ set "ROOT=%~dp0"
 set "OUT_DIR=%ROOT%dist"
 set "TMP_LITE=%ROOT%dist\_lite_tmp"
 
-echo [1/3] Running automated test suite...
+echo [1/4] Running automated test suite...
 dotnet run --project "%ROOT%tests\WDidUDo.Tests\WDidUDo.Tests.csproj" -c Release
 if errorlevel 1 (
     echo Tests failed. Aborting publish.
@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [2/3] Publishing low-memory standalone single-file WDidUDo.exe (Self-Contained, memory-mapped)...
+echo [2/4] Publishing low-memory standalone single-file WDidUDo.exe (Self-Contained, memory-mapped)...
 if exist "%OUT_DIR%" rmdir /s /q "%OUT_DIR%"
 dotnet publish "%ROOT%src\WDidUDo\WDidUDo.csproj" ^
     -c Release ^
@@ -33,7 +33,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [3/3] Publishing ultra-lightweight WDidUDo-Lite.exe (Framework-Dependent, ~400KB)...
+echo [3/4] Publishing ultra-lightweight WDidUDo-Lite.exe (Framework-Dependent)...
 dotnet publish "%ROOT%src\WDidUDo\WDidUDo.csproj" ^
     -c Release ^
     -r win-x64 ^
@@ -49,7 +49,12 @@ if not errorlevel 1 (
 if exist "%TMP_LITE%" rmdir /s /q "%TMP_LITE%"
 
 echo.
-echo Done! Executables generated in "%OUT_DIR%":
-echo   - WDidUDo.exe      (Self-contained zero-dependency release, OS memory-mapped for low RAM)
-echo   - WDidUDo-Lite.exe (Ultra-light ~400KB edition for PCs with .NET 10 installed)
+echo [4/4] Compressing GitHub Release archive WDidUDo-win-x64.zip...
+powershell -NoProfile -Command "Compress-Archive -Path '%OUT_DIR%\WDidUDo.exe' -DestinationPath '%OUT_DIR%\WDidUDo-win-x64.zip' -CompressionLevel Optimal -Force"
+
+echo.
+echo Done! Release artifacts generated in "%OUT_DIR%":
+echo   - WDidUDo-Lite.exe     (Ultra-light single-file EXE for PCs with .NET 10 installed)
+echo   - WDidUDo.exe          (Self-contained zero-dependency single-file EXE)
+echo   - WDidUDo-win-x64.zip  (Compressed archive ready to upload to GitHub Releases)
 exit /b 0

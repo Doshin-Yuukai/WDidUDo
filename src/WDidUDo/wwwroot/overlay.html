@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WDidUDo — OBS Overlay</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent !important;
+      overflow: hidden;
+    }
+    #overlay-mount {
+      padding: 8px;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body>
+  <div id="overlay-mount"></div>
+
+  <script src="/ggst-renderer.js"></script>
+  <script>
+    (function () {
+      const mount = document.getElementById('overlay-mount');
+      const params = new URLSearchParams(window.location.search);
+      const queryOverrides = {};
+      if (params.has('opacity')) queryOverrides.panelOpacity = parseFloat(params.get('opacity'));
+      if (params.has('scale')) queryOverrides.scale = parseFloat(params.get('scale'));
+      if (params.has('trail')) queryOverrides.showStickTrail = params.get('trail') !== '0';
+
+      const renderer = new window.GgstControllerRenderer(mount, queryOverrides);
+
+      function connect() {
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const ws = new WebSocket(`${proto}//${location.host}/ws?role=overlay`);
+
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'init') {
+              if (msg.config && msg.config.appearance) {
+                renderer.applyAppearance(Object.assign({}, msg.config.appearance, queryOverrides));
+              }
+              if (msg.state) renderer.updateInputState(msg.state);
+            } else if (msg.type === 'input' && msg.state) {
+              renderer.updateInputState(msg.state);
+            } else if (msg.type === 'config' && msg.config && msg.config.appearance) {
+              renderer.applyAppearance(Object.assign({}, msg.config.appearance, queryOverrides));
+            }
+          } catch (_) {}
+        };
+
+        ws.onclose = () => {
+          setTimeout(connect, 1000);
+        };
+        ws.onerror = () => {
+          try { ws.close(); } catch (_) {}
+        };
+      }
+
+      connect();
+    })();
+  </script>
+</body>
+</html>

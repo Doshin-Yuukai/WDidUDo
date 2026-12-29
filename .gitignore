@@ -1,0 +1,26 @@
+# Build & publish outputs
+[Bb]in/
+[Oo]bj/
+[Dd]ist/
+[Pp]ublish/
+[Oo]ut/
+
+# IDE & OS files
+.vs/
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+Thumbs.db
+Desktop.ini
+
+# Runtime local config & temporary files
+config.json
+portable.mode
+*.tmp
+*.log

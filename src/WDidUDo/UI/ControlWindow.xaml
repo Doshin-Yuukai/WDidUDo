@@ -19,7 +19,7 @@
 
             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse Width="10" Height="10" Fill="#F43F5E" Margin="0,0,8,0" />
-                <TextBlock Text="WDidUDo" FontSize="19" FontWeight="Bold" />
+                <TextBlock Text="WDidUDo" FontSize="19" FontWeight="Bold" Foreground="#EEF2F9" />
                 <TextBlock Text="GGST 虚拟摇杆 · 60FPS" FontSize="12" Foreground="#93A0B8" VerticalAlignment="Bottom" Margin="8,0,0,2" />
             </StackPanel>
 

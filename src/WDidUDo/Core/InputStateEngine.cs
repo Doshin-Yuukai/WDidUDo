@@ -25,6 +25,8 @@ public sealed class InputStateEngine : IDisposable
 
     private AppConfig _config;
     private InputSnapshot _current;
+    private int _currentDirMask;
+    private int _currentButtonMask;
     private string? _capturingActionId;
 
     public event Action<InputSnapshot>? StateChanged;
@@ -181,35 +183,72 @@ public sealed class InputStateEngine : IDisposable
     {
         ArgumentNullException.ThrowIfNull(isPhysicallyDown);
 
-        int[] heldSnapshot;
+        Span<int> stackHeld = stackalloc int[32];
+        int[]? heapHeld = null;
+        int heldCount;
+
         lock (_gate)
         {
-            if (_pressedVks.Count == 0) return 0;
-            heldSnapshot = [.. _pressedVks];
-        }
+            heldCount = _pressedVks.Count;
+            if (heldCount == 0) return 0;
 
-        List<int>? released = null;
-        foreach (int vk in heldSnapshot)
-        {
-            if (!isPhysicallyDown(vk))
+            Span<int> dest = heldCount <= stackHeld.Length
+                ? stackHeld[..heldCount]
+                : (heapHeld = new int[heldCount]);
+
+            int idx = 0;
+            foreach (int vk in _pressedVks)
             {
-                released ??= [];
-                released.Add(vk);
+                dest[idx++] = vk;
             }
         }
 
-        if (released is null) return 0;
+        ReadOnlySpan<int> heldSpan = heapHeld is not null ? heapHeld : stackHeld[..heldCount];
+        Span<int> stackReleased = stackalloc int[32];
+        List<int>? heapReleased = null;
+        int releasedCount = 0;
+
+        foreach (int vk in heldSpan)
+        {
+            if (!isPhysicallyDown(vk))
+            {
+                if (releasedCount < stackReleased.Length)
+                {
+                    stackReleased[releasedCount++] = vk;
+                }
+                else
+                {
+                    heapReleased ??= [];
+                    heapReleased.Add(vk);
+                }
+            }
+        }
+
+        if (releasedCount == 0) return 0;
 
         InputSnapshot? changedSnapshot = null;
         int removedCount = 0;
         lock (_gate)
         {
-            foreach (int vk in released)
+            for (int i = 0; i < releasedCount; i++)
             {
+                int vk = stackReleased[i];
                 if (_pressedVks.Remove(vk))
                 {
                     _pressOrder.Remove(vk);
                     removedCount++;
+                }
+            }
+
+            if (heapReleased is not null)
+            {
+                foreach (int vk in heapReleased)
+                {
+                    if (_pressedVks.Remove(vk))
+                    {
+                        _pressOrder.Remove(vk);
+                        removedCount++;
+                    }
                 }
             }
 
@@ -342,29 +381,66 @@ public sealed class InputStateEngine : IDisposable
             GetOrderLocked(upVk),
             _config.SocdMode);
 
-        var activeDirs = new List<string>(4);
-        if (left) activeDirs.Add(ActionIds.Left);
-        if (down) activeDirs.Add(ActionIds.Down);
-        if (right) activeDirs.Add(ActionIds.Right);
-        if (up) activeDirs.Add(ActionIds.Up);
+        int dirMask = (left ? 1 : 0) | (down ? 2 : 0) | (right ? 4 : 0) | (up ? 8 : 0);
+        int dirCount = (left ? 1 : 0) + (down ? 1 : 0) + (right ? 1 : 0) + (up ? 1 : 0);
 
-        var activeButtons = new List<string>(9);
-        foreach (string action in ActionIds.ButtonActions)
+        int btnMask = 0;
+        int btnCount = 0;
+        string[] buttonActions = ActionIds.ButtonActions;
+        for (int i = 0; i < buttonActions.Length; i++)
         {
-            int vk = GetVkLocked(action);
+            int vk = GetVkLocked(buttonActions[i]);
             if (vk > 0 && _pressedVks.Contains(vk))
             {
-                activeButtons.Add(action);
+                btnMask |= 1 << i;
+                btnCount++;
             }
         }
 
-        bool same = !forceEmit
-            && dir == _current.Direction
-            && SequenceEquals(_current.ActiveButtons, activeButtons)
-            && SequenceEquals(_current.ActiveDirections, activeDirs);
+        // Zero-allocation fast path when unbound keys are typed or state is unchanged
+        if (!forceEmit &&
+            dir == _current.Direction &&
+            btnMask == _currentButtonMask &&
+            dirMask == _currentDirMask)
+        {
+            return null;
+        }
 
-        if (same) return null;
+        string[] activeDirs;
+        if (dirCount == 0)
+        {
+            activeDirs = [];
+        }
+        else
+        {
+            activeDirs = new string[dirCount];
+            int dIdx = 0;
+            if (left) activeDirs[dIdx++] = ActionIds.Left;
+            if (down) activeDirs[dIdx++] = ActionIds.Down;
+            if (right) activeDirs[dIdx++] = ActionIds.Right;
+            if (up) activeDirs[dIdx] = ActionIds.Up;
+        }
 
+        string[] activeButtons;
+        if (btnCount == 0)
+        {
+            activeButtons = [];
+        }
+        else
+        {
+            activeButtons = new string[btnCount];
+            int bIdx = 0;
+            for (int i = 0; i < buttonActions.Length; i++)
+            {
+                if ((btnMask & (1 << i)) != 0)
+                {
+                    activeButtons[bIdx++] = buttonActions[i];
+                }
+            }
+        }
+
+        _currentDirMask = dirMask;
+        _currentButtonMask = btnMask;
         _current = new InputSnapshot(dir, activeButtons, activeDirs, NowMs(), ++_sequence);
         return _current;
     }
@@ -374,16 +450,6 @@ public sealed class InputStateEngine : IDisposable
 
     private long GetOrderLocked(int vk) =>
         _pressOrder.TryGetValue(vk, out long order) ? order : 0;
-
-    private static bool SequenceEquals(IReadOnlyList<string> a, IReadOnlyList<string> b)
-    {
-        if (a.Count != b.Count) return false;
-        for (int i = 0; i < a.Count; i++)
-        {
-            if (!string.Equals(a[i], b[i], StringComparison.Ordinal)) return false;
-        }
-        return true;
-    }
 
     private static long NowMs() => Stopwatch.GetTimestamp() * 1000L / Stopwatch.Frequency;
 

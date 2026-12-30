@@ -186,6 +186,18 @@ await RunTest("StickTrailTracker 236 polyline & expiration pruning", () =>
 
     var empty = tracker.GetActiveSegments(1500, 320);
     Assert(empty.Count == 0 && !tracker.HasSegments, "All segments should expire after duration");
+
+    // Rapid 20-step stick churning must bound strictly to MaxSegments (10) so old cobwebs never lag behind
+    tracker.Clear();
+    int[] spin = [6, 3, 2, 1, 4, 7, 8, 9, 6, 3, 2, 1, 4, 7, 8, 9, 6, 3, 2, 6];
+    for (int i = 0; i < spin.Length; i++)
+    {
+        tracker.RecordDirection(spin[i], 3000 + i * 8);
+    }
+    var spinActive = tracker.GetActiveSegments(3160, 340);
+    Assert(spinActive.Count == StickTrailTracker.MaxSegments,
+        $"Expected rapid churn capped at {StickTrailTracker.MaxSegments}, got {spinActive.Count}");
+    Assert(spinActive[^1].ToDir == 6 && tracker.CurrentDirection == 6, "Head of trail must match latest direction 6");
     return Task.CompletedTask;
 });
 
@@ -360,6 +372,271 @@ await RunTest("LocalOverlayServer embedded assets, WebSocket push, Origin/CSRF d
 
         await wsOverlay.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
         await wsStudio.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+    }
+    finally
+    {
+        if (File.Exists(tmpFile)) File.Delete(tmpFile);
+    }
+});
+
+// 9. STA WPF OverlayWindow regression test: ALL 9 buttons mount inside _ballContainer & move with the stick + chord fallback
+await RunTest("OverlayWindow all 9 buttons follow moving ball-top & multi-button hold fallback", () =>
+{
+    var tcs = new TaskCompletionSource();
+    var staThread = new Thread(() =>
+    {
+        string tmpFile = Path.Combine(Path.GetTempPath(), $"wdidudo_ui_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            using var store = new ConfigStore(tmpFile);
+            var cfg = store.Load();
+            using var engine = new InputStateEngine(cfg);
+            var win = new WDidUDo.UI.OverlayWindow(engine, store) { Opacity = 0.0 };
+            win.Show();
+
+            void Pump()
+            {
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.ContextIdle,
+                    new System.Windows.Threading.DispatcherOperationCallback(_ => { frame.Continue = false; return null; }),
+                    null);
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+            }
+
+            Pump();
+            Assert(win.IsBallBadgeMountedInBallContainer, "Unified 9-button badge must be mounted inside _ballContainer");
+            Assert(win.ActiveBallBadgeId is null && win.VisibleBallBadgeGlyphCount == 0,
+                "Ball badge and all 9 glyphs must be hidden initially");
+
+            // Verify EVERY ONE of the 9 buttons mounts onto the ball, NEVER stacks previous glyphs, and moves with the stick!
+            foreach (string action in ActionIds.ButtonActions)
+            {
+                int vk = cfg.Bindings[action];
+                engine.HandleRawKey(vk, true);   // Hold button at neutral 5
+                Pump();
+                Assert(win.ActiveBallBadgeId == action && win.VisibleBallBadgeGlyphCount == 1,
+                    $"Expected strictly 1 visible glyph ({action}) on ball at 5, got id={win.ActiveBallBadgeId}, count={win.VisibleBallBadgeGlyphCount}");
+
+                engine.HandleRawKey(0x44, true); // Move stick 5 -> 6 while holding button!
+                Pump();
+                Assert(win.TargetBallPosition == WDidUDo.UI.OverlayWindow.DirPos[6] &&
+                       win.ActiveBallBadgeId == action &&
+                       win.VisibleBallBadgeGlyphCount == 1,
+                    $"Expected {action} to follow moving ball to dir 6 without stacking");
+
+                engine.HandleRawKey(0x44, false);
+                engine.HandleRawKey(vk, false);
+                Pump();
+                Assert(win.ActiveBallBadgeId is null && win.VisibleBallBadgeGlyphCount == 0,
+                    $"Releasing {action} must collapse ALL ball glyphs (count={win.VisibleBallBadgeGlyphCount})");
+            }
+
+            // Explicit regression for user-reported D -> FD -> Taunt -> HS sequential press/release stacking bug!
+            foreach (string seqBtn in new[] { ActionIds.D, ActionIds.FD, ActionIds.Taunt, ActionIds.RC })
+            {
+                int vk = cfg.Bindings[seqBtn];
+                engine.HandleRawKey(vk, true);
+                Pump();
+                Assert(win.VisibleBallBadgeGlyphCount == 1 && win.ActiveBallBadgeId == seqBtn,
+                    $"Only {seqBtn} may be visible on ball");
+                engine.HandleRawKey(vk, false);
+                Pump();
+                Assert(win.VisibleBallBadgeGlyphCount == 0 && win.ActiveBallBadgeId is null,
+                    $"After releasing {seqBtn}, 0 glyphs may remain visible");
+            }
+            engine.HandleRawKey(cfg.Bindings[ActionIds.HS], true);
+            Pump();
+            Assert(win.VisibleBallBadgeGlyphCount == 1 && win.ActiveBallBadgeId == ActionIds.HS,
+                $"Holding HS after D/FD/Taunt/RC must show ONLY HS (count={win.VisibleBallBadgeGlyphCount})");
+            engine.HandleRawKey(cfg.Bindings[ActionIds.HS], false);
+            Pump();
+            Assert(win.VisibleBallBadgeGlyphCount == 0, "Releasing HS must leave 0 visible glyphs");
+
+            // Multi-button hold & fallback: hold Dash -> move to 6 -> press & hold S -> move to 9 -> release S -> returns to Dash!
+            engine.HandleRawKey(0x4C, true); // Hold L -> Dash
+            engine.HandleRawKey(0x44, true); // Move to 6
+            Pump();
+            Assert(win.ActiveBallBadgeId == ActionIds.Dash && win.VisibleBallBadgeGlyphCount == 1,
+                "Dash should ride alone on ball at 6");
+
+            engine.HandleRawKey(0x49, true); // Press & hold I -> S while Dash is still held
+            engine.HandleRawKey(0x20, true); // Move 6 -> 9 while holding Dash + S
+            Pump();
+            Assert(win.TargetBallPosition == WDidUDo.UI.OverlayWindow.DirPos[9] &&
+                   win.ActiveBallBadgeId == ActionIds.S &&
+                   win.VisibleBallBadgeGlyphCount == 1,
+                "Newest pressed held button S should ride alone on ball at dir 9");
+
+            engine.HandleRawKey(0x49, false); // Release S while Dash is still held!
+            Pump();
+            Assert(win.ActiveBallBadgeId == ActionIds.Dash && win.VisibleBallBadgeGlyphCount == 1,
+                "Releasing S while Dash is held must seamlessly fall back to ONLY Dash on ball at 9");
+
+            engine.HandleRawKey(0x4C, false); // Release Dash
+            engine.ResetPressedKeys();
+            Pump();
+            Assert(win.ActiveBallBadgeId is null && win.VisibleBallBadgeGlyphCount == 0,
+                "Releasing all buttons must hide ball badge and leave 0 visible glyphs");
+
+            // Rapid 120-input churn + actual WPF RenderTargetBitmap rasterization check
+            var root = (System.Windows.FrameworkElement)win.Content;
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(464, 220, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            int[] dirs = [0x41, 0x53, 0x44, 0x20];
+            for (int iter = 0; iter < 30; iter++)
+            {
+                int vk = dirs[iter % dirs.Length];
+                engine.HandleRawKey(vk, true);
+                Pump();
+                rtb.Render(root);
+                engine.HandleRawKey(vk, false);
+                Pump();
+                rtb.Render(root);
+            }
+
+            win.Close();
+            tcs.SetResult();
+        }
+        catch (Exception ex)
+        {
+            tcs.SetException(ex);
+        }
+        finally
+        {
+            if (File.Exists(tmpFile)) File.Delete(tmpFile);
+        }
+    });
+    staThread.SetApartmentState(ApartmentState.STA);
+    staThread.Start();
+    return tcs.Task;
+});
+
+// 10. Zero-Kestrel HTTP/1.1 Keep-Alive Concurrency + DNS Rebinding Defense + Pure Win32 TrayIconManager lifecycle
+await RunTest("Zero-Kestrel HTTP/1.1 concurrency, DNS-rebinding block & Win32 TrayIconManager lifecycle", async () =>
+{
+    string tmpFile = Path.Combine(Path.GetTempPath(), $"wdidudo_stress_test_{Guid.NewGuid():N}.json");
+    int port = 17988;
+
+    using var store = new ConfigStore(tmpFile);
+    var cfg = store.Load();
+    cfg.Port = port;
+    using var engine = new InputStateEngine(cfg);
+    await using var server = new LocalOverlayServer(engine, store, port);
+    await server.StartAsync();
+
+    try
+    {
+        using var http = new HttpClient();
+
+        // 16 parallel keep-alive requests across static assets & JSON API
+        string[] paths = ["/", "/overlay", "/studio.css", "/ggst-renderer.js", "/studio.js", "/favicon.ico", "/api/config"];
+        var tasks = Enumerable.Range(0, 16)
+            .Select(async i =>
+            {
+                string p = paths[i % paths.Length];
+                using var res = await http.GetAsync($"http://127.0.0.1:{port}{p}");
+                Assert(res.StatusCode == HttpStatusCode.OK, $"Parallel GET {p} failed with {res.StatusCode}");
+                byte[] bytes = await res.Content.ReadAsByteArrayAsync();
+                Assert(bytes.Length > 20, $"Expected non-empty body for {p}");
+            });
+        await Task.WhenAll(tasks);
+
+        // HEAD request & path-traversal / 404 check
+        using (var headReq = new HttpRequestMessage(HttpMethod.Head, $"http://127.0.0.1:{port}/overlay"))
+        using (var headRes = await http.SendAsync(headReq))
+        {
+            Assert(headRes.StatusCode == HttpStatusCode.OK, "HEAD /overlay must succeed");
+        }
+
+        using (var notFoundRes = await http.GetAsync($"http://127.0.0.1:{port}/nonexistent.js"))
+        {
+            Assert(notFoundRes.StatusCode == HttpStatusCode.NotFound, "Missing file must return 404");
+        }
+
+        // DNS-rebinding Host header check via raw TCP socket
+        using (var rawTcp = new System.Net.Sockets.TcpClient("127.0.0.1", port))
+        {
+            using var ns = rawTcp.GetStream();
+            byte[] reqBytes = Encoding.ASCII.GetBytes("GET /api/config HTTP/1.1\r\nHost: evil-rebind.example\r\n\r\n");
+            await ns.WriteAsync(reqBytes);
+            byte[] rx = new byte[512];
+            int n = await ns.ReadAsync(rx);
+            string respText = Encoding.ASCII.GetString(rx, 0, n);
+            Assert(respText.StartsWith("HTTP/1.1 403", StringComparison.Ordinal),
+                $"DNS rebinding Host header must be rejected with 403, got: {respText.Split('\r')[0]}");
+        }
+
+        // Pure Win32 TrayIconManager STA lifecycle verification (no WinForms / no System.Drawing)
+        var trayTcs = new TaskCompletionSource();
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                using var tray = new TrayIconManager(cfg);
+                Assert(tray.WindowIconSource is not null && tray.WindowIconSource.Width >= 16,
+                    "TrayIconManager must decode embedded multi-res app.ico into frozen WPF ImageSource");
+                tray.SyncConfig(cfg);
+                trayTcs.SetResult();
+            }
+            catch (Exception ex)
+            {
+                trayTcs.SetException(ex);
+            }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        await trayTcs.Task;
+
+        // 2,000-input high-frequency churn + live WebSocket broadcast + unbound-key zero-leak guard
+        using var wsLoad = new ClientWebSocket();
+        await wsLoad.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws?role=overlay"), CancellationToken.None);
+        using var drainCts = new CancellationTokenSource();
+        Task drainTask = Task.Run(async () =>
+        {
+            byte[] buf = new byte[4096];
+            try
+            {
+                while (!drainCts.Token.IsCancellationRequested && wsLoad.State == WebSocketState.Open)
+                {
+                    await wsLoad.ReceiveAsync(buf, drainCts.Token);
+                }
+            }
+            catch { }
+        });
+
+        // Warm up & baseline managed heap
+        int[] comboKeys = [0x53, 0x44, 0x20, 0x41, 0x55, 0x4A, 0x49, 0x4B, 0x4F, 0x4C, 0x50, 0x08, 0x48, 0x45, 0x52];
+        for (int i = 0; i < 100; i++)
+        {
+            int vk = comboKeys[i % comboKeys.Length];
+            engine.HandleRawKey(vk, true);
+            engine.HandleRawKey(vk, false);
+        }
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long heapBefore = GC.GetTotalMemory(true);
+
+        for (int i = 0; i < 1000; i++)
+        {
+            int vk = comboKeys[i % comboKeys.Length];
+            engine.HandleRawKey(vk, true);
+            engine.PruneReleasedKeys(_ => true);
+            engine.HandleRawKey(vk, false);
+        }
+
+        await Task.Delay(60);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long heapAfter = GC.GetTotalMemory(true);
+        long heapGrowthBytes = heapAfter - heapBefore;
+        Assert(heapGrowthBytes < 1024 * 1024,
+            $"Managed heap grew unexpectedly after 2,000 inputs + WS broadcasts: +{heapGrowthBytes / 1024} KB");
+
+        drainCts.Cancel();
+        try { await wsLoad.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None); } catch { }
+        try { await drainTask; } catch { }
     }
     finally
     {

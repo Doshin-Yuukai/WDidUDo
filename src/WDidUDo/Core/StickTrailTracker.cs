@@ -4,14 +4,15 @@ public readonly record struct TrailSegment(int FromDir, int ToDir, long CreatedA
 
 /// <summary>
 /// Tracks authentic Guilty Gear -Strive- virtual stick vertex-to-vertex polyline history.
-/// Each direction transition (e.g. 5 -> 2 -> 3 -> 6) appends a flat rounded segment that
-/// ages from bright crimson-red through magenta to purple and thins out smoothly before expiring.
+/// Bounded to 10 segments so full 360/720 &amp; 632146 Overdrive motions render completely while
+/// preventing stale cobweb pile-up during rapid stick churning.
 /// </summary>
 public sealed class StickTrailTracker
 {
     private readonly List<TrailSegment> _segments = [];
     private int _lastDir = 5;
-    public const int MaxSegments = 24;
+
+    public const int MaxSegments = 10;
 
     public int CurrentDirection => _lastDir;
 

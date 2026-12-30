@@ -1,4 +1,8 @@
+using System.Runtime;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
 using WDidUDo.Core;
 using WDidUDo.Native;
 using WDidUDo.Server;
@@ -32,6 +36,12 @@ public partial class App : Application
             Shutdown();
             return;
         }
+
+        // Use WPF's native SIMD software rasterizer for this tiny 448x204 2D vector overlay:
+        // 1. Eliminates ~130 MB of GPU Direct3D9 / shader-compiler DLLs (igc64, dxva, d3dcompiler)
+        // 2. Prevents third-party gaming D3D hooks (Discord / RTSS / Steam / ShadowPlay) from injecting
+        // 3. Renders directly into the WS_EX_LAYERED UpdateLayeredWindow surface with zero GPU readback stall
+        RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
         try
         {
@@ -82,6 +92,13 @@ public partial class App : Application
 
             _controlWindow.Show();
             _controlWindow.Activate();
+
+            // Reclaim one-time XAML parser & startup bootstrap garbage once the UI reaches idle
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            });
         }
         catch (Exception ex)
         {

@@ -1,31 +1,37 @@
 /**
- * WDidUDo — Authentic Guilty Gear -Strive- Virtual Controller Renderer
+ * WDidUDo — Authentic Guilty Gear -Strive- Virtual Controller Renderer (OBS / Web Studio)
  *
- * Faithfully reproduces GGST's in-game Virtual Controller visual presentation:
- * - Translucent frosted rounded panel (opacity & scale configurable)
- * - Left: Convex pillow-square 8-way gate with 8 perimeter dots (7,8,9,4,6,1,2,3)
- *         + flat rounded vertex-to-vertex polyline trail (purple -> magenta -> crimson-red)
- *         + glossy 3D orange-red arcade ball-top (with optional authentic Dash runner overlay)
- * - Right: Exact 9 GGST buttons in 4+4+1 grid (P, K, S, HS / D, Dash, RC, Taunt / FD)
- *          with crisp white active ring & vivid glyph highlight when pressed
- *
- * Optimized for 60fps-locked fighting games:
- * - Instant (0ms) event-driven ball & button update on WebSocket message
- * - 60fps-paced pooled SVG trail decay loop that automatically sleeps at 0% CPU when idle
+ * 100% visual & animation parity with GGST's in-game Virtual Controller and native WPF overlay:
+ * - Soft borderless translucent panel + crisp single-stroke pillow-square gate with 8 edge dots + center dot 5
+ * - Multi-color stick trail (Crimson -> Magenta -> Purple -> Vivid Blue) welded 1:1 to the live red ball center
+ * - Snappy 1-frame (18ms) ball micro-glide with subtle translucent motion-blur ghost marble
+ * - All 9 buttons (P/K/S/HS/D/Dash/RC/Taunt/FD) mount directly ON the moving red stick ball-top when pressed,
+ *   following the stick 1:1 across every direction transition (with automatic fallback when multiple buttons are held)
+ * - Right-side 9 GGST buttons pop larger (1.22x) on press and squash-rebound (0.78x -> 1.0x) on release
+ * - 60fps-paced zero-churn pooled SVG animation loop that sleeps at 0% CPU when idle
  */
 (function (global) {
   'use strict';
 
   const LOGICAL_WIDTH = 448;
   const LOGICAL_HEIGHT = 204;
-  const MAX_TRAIL_SEGMENTS = 24;
-  const MIN_TRAIL_FRAME_MS = 16.0; // Lock trail decay to 60fps matching GGST
+  const MAX_TRAIL_SEGMENTS = 10;
+  const SUB_CHORDS = 3;
+  // 14.0ms never drops 60Hz VSync (~16.67ms ± jitter) while throttling 120/144/240Hz monitors to ~60fps
+  const MIN_FRAME_MS = 14.0;
+
+  const BALL_GLIDE_MS = 18.0;
+  const BALL_BADGE_POP_MS = 34.0;
+  const BTN_PRESS_POP_MS = 34.0;
+  const BTN_RELEASE_BOUNCE_MS = 125.0;
+  const BTN_PRESSED_SCALE = 1.22;
+  const BTN_RELEASE_MIN_SCALE = 0.78;
 
   // Gate center and pillowed-square vertex coordinates (numpad 1..9)
   const GX = 104;
   const GY = 102;
-  const CORNER = 66; // diagonal reach (1, 3, 7, 9)
-  const EDGE = 76;   // cardinal reach (2, 4, 6, 8) -> creates authentic convex pillow bow
+  const CORNER = 69;
+  const EDGE = 79;
 
   const DIR_POS = {
     7: { x: GX - CORNER, y: GY - CORNER },
@@ -39,23 +45,21 @@
     3: { x: GX + CORNER, y: GY + CORNER },
   };
 
-  // Exact GGST 4 + 4 + 1 arcade button layout and authentic colors
+  // Authentic GGST 4 + 4 + 1 grid with deterministic chord tie-break priority
   const BUTTON_DEFS = [
-    // Row 1
-    { id: 'P',     x: 234, y: 54,  color: '#A55EEA', activeColor: '#D6A8FF', type: 'text',   label: 'P'  },
-    { id: 'K',     x: 288, y: 54,  color: '#2E9BFF', activeColor: '#8AD0FF', type: 'text',   label: 'K'  },
-    { id: 'S',     x: 342, y: 54,  color: '#19B573', activeColor: '#69F5B5', type: 'text',   label: 'S'  },
-    { id: 'HS',    x: 396, y: 54,  color: '#DC2626', activeColor: '#FF7070', type: 'text',   label: 'HS' },
-    // Row 2
-    { id: 'D',     x: 234, y: 108, color: '#EA7B15', activeColor: '#FFB866', type: 'text',   label: 'D'  },
-    { id: 'Dash',  x: 288, y: 108, color: '#B4B9C2', activeColor: '#FFFFFF', type: 'dash'                },
-    { id: 'RC',    x: 342, y: 108, color: '#D81B60', activeColor: '#FF6DA3', type: 'text',   label: 'RC' },
-    { id: 'Taunt', x: 396, y: 108, color: '#C2B854', activeColor: '#FFF380', type: 'taunt'               },
-    // Row 3
-    { id: 'FD',    x: 234, y: 162, color: '#279960', activeColor: '#6CF2A8', type: 'shield'              },
+    { id: 'P',     x: 242, y: 54,  color: '#A44CE0', activeColor: '#D69EFF', type: 'text',   prio: 5, label: 'P'  },
+    { id: 'K',     x: 294, y: 54,  color: '#2E8EE0', activeColor: '#78CCFF', type: 'text',   prio: 6, label: 'K'  },
+    { id: 'S',     x: 346, y: 54,  color: '#17A56E', activeColor: '#5CF2AF', type: 'text',   prio: 7, label: 'S'  },
+    { id: 'HS',    x: 398, y: 54,  color: '#CC2222', activeColor: '#FF5E5E', type: 'text',   prio: 8, label: 'HS' },
+    { id: 'D',     x: 242, y: 106, color: '#DC7818', activeColor: '#FFB057', type: 'text',   prio: 9, label: 'D'  },
+    { id: 'Dash',  x: 294, y: 106, color: '#AEB4BE', activeColor: '#FFFFFF', type: 'dash',   prio: 1              },
+    { id: 'RC',    x: 346, y: 106, color: '#CE1A62', activeColor: '#FF66A0', type: 'text',   prio: 4, label: 'RC' },
+    { id: 'Taunt', x: 398, y: 106, color: '#BAB052', activeColor: '#FFF078', type: 'taunt',  prio: 2              },
+    { id: 'FD',    x: 242, y: 158, color: '#26945C', activeColor: '#64F0A4', type: 'shield', prio: 3              },
   ];
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const XLINK_NS = 'http://www.w3.org/1999/xlink';
 
   function el(tag, attrs) {
     const node = document.createElementNS(SVG_NS, tag);
@@ -71,25 +75,48 @@
     return a + (b - a) * t;
   }
 
-  /**
-   * Authentic GGST trail color interpolation:
-   * ageRatio = 0 (newest, right behind ball) -> bright crimson-red (#EC0022)
-   * ageRatio = 0.5 (mid) -> rich magenta (#C00054)
-   * ageRatio = 1.0 (oldest tail) -> deep purple (#8C008E)
-   */
-  function trailColor(ageRatio) {
-    const t = Math.max(0, Math.min(1, ageRatio));
-    let r, b;
-    if (t < 0.5) {
-      const k = t * 2;
-      r = Math.round(lerp(236, 192, k));
-      b = Math.round(lerp(34, 84, k));
-    } else {
-      const k = (t - 0.5) * 2;
-      r = Math.round(lerp(192, 140, k));
-      b = Math.round(lerp(84, 142, k));
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+  }
+
+  // Pre-bake 32 static CSS RGB color strings (Crimson -> Magenta -> Purple -> Indigo -> Blue) for zero-alloc rendering
+  const COLOR_STEPS = 32;
+  const SPECTRUM_CSS = (function buildSpectrum() {
+    const stops = [
+      { pos: 0.00, r: 250, g: 0,  b: 34  },
+      { pos: 0.30, r: 210, g: 0,  b: 98  },
+      { pos: 0.60, r: 138, g: 0,  b: 172 },
+      { pos: 0.84, r: 48,  g: 12, b: 240 },
+      { pos: 1.00, r: 10,  g: 30, b: 255 }
+    ];
+    const table = new Array(COLOR_STEPS);
+    for (let i = 0; i < COLOR_STEPS; i++) {
+      const t = i / (COLOR_STEPS - 1);
+      let s0 = stops[0], s1 = stops[stops.length - 1];
+      for (let j = 0; j < stops.length - 1; j++) {
+        if (t >= stops[j].pos && t <= stops[j + 1].pos) {
+          s0 = stops[j];
+          s1 = stops[j + 1];
+          break;
+        }
+      }
+      const span = Math.max(0.0001, s1.pos - s0.pos);
+      const k = clamp((t - s0.pos) / span, 0, 1);
+      const r = Math.round(lerp(s0.r, s1.r, k));
+      const g = Math.round(lerp(s0.g, s1.g, k));
+      const b = Math.round(lerp(s0.b, s1.b, k));
+      table[i] = `rgb(${r},${g},${b})`;
     }
-    return `rgb(${r},0,${b})`;
+    return table;
+  })();
+
+  function getNodeColorPosition(hopsFromHead, totalSegments) {
+    if (totalSegments <= 1) return 0.0;
+    if (hopsFromHead <= 0) return 0.0;
+    if (hopsFromHead === 1) return 0.34;
+    if (hopsFromHead === 2) return 0.66;
+    if (hopsFromHead === 3) return 0.86;
+    return 1.0;
   }
 
   function buildGatePath() {
@@ -120,46 +147,34 @@
       'stroke-linejoin': 'round'
     });
     g.appendChild(el('circle', { cx: 4, cy: -8.5, r: 3.1, stroke: 'none' }));
-    g.appendChild(el('path', { d: 'M 2.5 -4.5 L -1.5 2', fill: 'none', 'stroke-width': 3.2 }));
-    g.appendChild(el('path', { d: 'M -6.5 -2 L -1.5 -5 L 2 -4 L 7.5 -2.5', fill: 'none', 'stroke-width': 2.3 }));
-    g.appendChild(el('path', { d: 'M -1.5 2 L 4.5 3.5 L 2.2 10', fill: 'none', 'stroke-width': 2.7 }));
-    g.appendChild(el('path', { d: 'M -1.5 2 L -6.5 6.8 L -9.5 10.2', fill: 'none', 'stroke-width': 2.6 }));
-    g.appendChild(el('line', { x1: -11, y1: -3.5, x2: -7.5, y2: -3.5, 'stroke-width': 1.4, opacity: 0.75 }));
-    g.appendChild(el('line', { x1: -12, y1: 1.5, x2: -8.5, y2: 1.5, 'stroke-width': 1.4, opacity: 0.75 }));
+    g.appendChild(el('path', { d: 'M 2.5 -4.5 L -1.5 2', fill: 'none', 'stroke-width': 3.1 }));
+    g.appendChild(el('path', { d: 'M -6.5 -2 L -1.5 -5 L 2 -4 L 7.5 -2.5', fill: 'none', 'stroke-width': 2.2 }));
+    g.appendChild(el('path', { d: 'M -1.5 2 L 4.5 3.5 L 2.2 10', fill: 'none', 'stroke-width': 2.6 }));
+    g.appendChild(el('path', { d: 'M -1.5 2 L -6.5 6.8 L -9.5 10.2', fill: 'none', 'stroke-width': 2.5 }));
+    g.appendChild(el('line', { x1: -11, y1: -3.5, x2: -7.5, y2: -3.5, 'stroke-width': 1.35, opacity: 0.75 }));
+    g.appendChild(el('line', { x1: -12, y1: 1.5, x2: -8.5, y2: 1.5, 'stroke-width': 1.35, opacity: 0.75 }));
     return g;
   }
 
-  function buildTauntIcon(color, cx, cy) {
-    const g = el('g', { transform: `translate(${cx},${cy})` });
-    g.appendChild(el('circle', {
-      cx: 0, cy: 0, r: 14,
-      fill: 'none', stroke: color, 'stroke-width': 2
-    }));
+  function buildTauntIcon(color, cx, cy, scale) {
+    const g = el('g', { transform: `translate(${cx},${cy}) scale(${scale})` });
+    g.appendChild(el('circle', { cx: 0, cy: 0, r: 14, fill: 'none', stroke: color, 'stroke-width': 2 }));
     g.appendChild(el('circle', { cx: -5.2, cy: -3.4, r: 3.4, fill: 'none', stroke: color, 'stroke-width': 1.8 }));
     g.appendChild(el('circle', { cx: -5.0, cy: -3.2, r: 1.3, fill: color }));
     g.appendChild(el('circle', { cx: 5.4, cy: -3.8, r: 4.0, fill: 'none', stroke: color, 'stroke-width': 1.8 }));
     g.appendChild(el('circle', { cx: 5.1, cy: -3.6, r: 1.4, fill: color }));
-    g.appendChild(el('path', {
-      d: 'M -6.2 3.2 Q 0 5.5 6.2 3.2',
-      fill: 'none', stroke: color, 'stroke-width': 1.8, 'stroke-linecap': 'round'
-    }));
-    g.appendChild(el('path', {
-      d: 'M -3.2 4.3 L -3.2 8.2 Q 0 11.4 3.2 8.2 L 3.2 4.3 Z',
-      fill: color, stroke: color, 'stroke-width': 1.0, 'stroke-linejoin': 'round'
-    }));
-    g.appendChild(el('line', {
-      x1: 0, y1: 4.5, x2: 0, y2: 8.4,
-      stroke: '#151518', 'stroke-width': 1.2, 'stroke-linecap': 'round'
-    }));
+    g.appendChild(el('path', { d: 'M -6.2 3.2 Q 0 5.5 6.2 3.2', fill: 'none', stroke: color, 'stroke-width': 1.8, 'stroke-linecap': 'round' }));
+    g.appendChild(el('path', { d: 'M -3.2 4.3 L -3.2 8.2 Q 0 11.4 3.2 8.2 L 3.2 4.3 Z', fill: color, stroke: color, 'stroke-width': 1.0, 'stroke-linejoin': 'round' }));
+    g.appendChild(el('line', { x1: 0, y1: 4.5, x2: 0, y2: 8.4, stroke: '#151518', 'stroke-width': 1.2, 'stroke-linecap': 'round' }));
     return g;
   }
 
-  function buildShieldIcon(color, cx, cy) {
-    const g = el('g', { transform: `translate(${cx},${cy})` });
+  function buildShieldIcon(color, cx, cy, scale, strokeColor) {
+    const g = el('g', { transform: `translate(${cx},${cy}) scale(${scale})` });
     g.appendChild(el('path', {
       d: 'M 0 -13 L 10.5 -9.5 L 10.5 -0.8 C 10.5 6.2 5.4 10.8 0 13.4 C -5.4 10.8 -10.5 6.2 -10.5 -0.8 L -10.5 -9.5 Z',
       fill: color,
-      stroke: color,
+      stroke: strokeColor || color,
       'stroke-width': 1.2,
       'stroke-linejoin': 'round'
     }));
@@ -170,21 +185,39 @@
     constructor(container, options = {}) {
       this.container = container;
       this.config = Object.assign({
-        panelOpacity: 0.48,
+        panelOpacity: 0.44,
         scale: 1.0,
-        trailDurationMs: 320,
+        trailDurationMs: 340,
         showStickTrail: true,
         showDashOnBall: true
       }, options);
 
       this.currentDir = 5;
       this.lastSequence = -1;
+      this.hasInitializedState = false;
       this.activeButtons = new Set();
+      this.buttonPressCounter = 0;
+
+      // Trail state
       this.trailSegments = [];
       this.trailLinePool = [];
       this.trailOriginDot = null;
+
+      // Snappy 18ms ball glide & motion-blur ghost state
+      this.ballPrevPos = { x: GX, y: GY };
+      this.ballTargetPos = { x: GX, y: GY };
+      this.ballCurrentPos = { x: GX, y: GY };
+      this.ballMoveStartAt = 0;
+      this.ballGliding = false;
+
+      // Unified 9-button ball-top follower state
+      this.activeBallBadgeId = null;
+      this.ballBadgePopStartAt = 0;
+      this.ballBadgePopping = false;
+
+      // Loop state
       this.rafId = null;
-      this.lastTrailFrameAt = 0;
+      this.lastFrameAt = 0;
       this.destroyed = false;
       this.buttonNodes = new Map();
       this._tickBound = (now) => this._tick(now);
@@ -215,39 +248,81 @@
 
       const defs = el('defs');
 
-      const ballGrad = el('radialGradient', { id: `${uid}_ball`, cx: '34%', cy: '30%', r: '68%', fx: '30%', fy: '26%' });
+      // Glossy 3D orange-red marble gradient
+      const ballGrad = el('radialGradient', { id: `${uid}_ball`, cx: '35%', cy: '30%', r: '68%', fx: '30%', fy: '25%' });
       ballGrad.appendChild(el('stop', { offset: '0%',   'stop-color': '#FFFFFF' }));
-      ballGrad.appendChild(el('stop', { offset: '16%',  'stop-color': '#FF9966' }));
-      ballGrad.appendChild(el('stop', { offset: '42%',  'stop-color': '#E8360E' }));
-      ballGrad.appendChild(el('stop', { offset: '78%',  'stop-color': '#A81800' }));
-      ballGrad.appendChild(el('stop', { offset: '100%', 'stop-color': '#5E0800' }));
+      ballGrad.appendChild(el('stop', { offset: '16%',  'stop-color': '#FFAE78' }));
+      ballGrad.appendChild(el('stop', { offset: '44%',  'stop-color': '#E63810' }));
+      ballGrad.appendChild(el('stop', { offset: '80%',  'stop-color': '#A41904' }));
+      ballGrad.appendChild(el('stop', { offset: '100%', 'stop-color': '#CE3A18' }));
       defs.appendChild(ballGrad);
 
-      const btnGrad = el('radialGradient', { id: `${uid}_btn`, cx: '40%', cy: '32%', r: '72%' });
-      btnGrad.appendChild(el('stop', { offset: '0%',   'stop-color': '#2B2B30' }));
-      btnGrad.appendChild(el('stop', { offset: '75%',  'stop-color': '#151518' }));
-      btnGrad.appendChild(el('stop', { offset: '100%', 'stop-color': '#0A0A0C' }));
+      const btnGrad = el('radialGradient', { id: `${uid}_btn`, cx: '42%', cy: '30%', r: '72%' });
+      btnGrad.appendChild(el('stop', { offset: '0%',   'stop-color': '#34343B' }));
+      btnGrad.appendChild(el('stop', { offset: '72%',  'stop-color': '#1A1A1F' }));
+      btnGrad.appendChild(el('stop', { offset: '100%', 'stop-color': '#0F0F12' }));
       defs.appendChild(btnGrad);
 
+      const badgeDiscGrad = el('radialGradient', { id: `${uid}_badge_disc`, cx: '40%', cy: '30%', r: '72%' });
+      badgeDiscGrad.appendChild(el('stop', { offset: '0%',   'stop-color': 'rgba(46,46,54,0.94)' }));
+      badgeDiscGrad.appendChild(el('stop', { offset: '78%',  'stop-color': 'rgba(22,22,28,0.95)' }));
+      badgeDiscGrad.appendChild(el('stop', { offset: '100%', 'stop-color': 'rgba(14,14,18,0.96)' }));
+      defs.appendChild(badgeDiscGrad);
+
       const shadow = el('filter', { id: `${uid}_shadow`, x: '-25%', y: '-25%', width: '150%', height: '150%' });
-      shadow.appendChild(el('feDropShadow', { dx: 0, dy: 2, stdDeviation: 1.8, 'flood-color': '#000000', 'flood-opacity': 0.55 }));
+      shadow.appendChild(el('feDropShadow', { dx: 0, dy: 1.8, stdDeviation: 1.6, 'flood-color': '#000000', 'flood-opacity': 0.48 }));
       defs.appendChild(shadow);
 
-      const activeGlow = el('filter', { id: `${uid}_glow`, x: '-35%', y: '-35%', width: '170%', height: '170%' });
-      activeGlow.appendChild(el('feDropShadow', { dx: 0, dy: 0, stdDeviation: 3.2, 'flood-color': '#FFFFFF', 'flood-opacity': 0.85 }));
-      defs.appendChild(activeGlow);
+      // Pre-build ALL 9 button ball-top badge templates in <defs> (all ride directly inside ballGroup!)
+      for (const def of BUTTON_DEFS) {
+        const tpl = el('g', { id: `${uid}_badge_${def.id}` });
+        tpl.appendChild(el('circle', {
+          cx: 0, cy: 0, r: 22.0,
+          fill: `url(#${uid}_badge_disc)`,
+          stroke: 'rgba(16, 16, 20, 0.85)',
+          'stroke-width': 3.4
+        }));
+        tpl.appendChild(el('circle', {
+          cx: 0, cy: 0, r: 21.3,
+          fill: 'none',
+          stroke: '#E0E4EC',
+          'stroke-width': 2.2
+        }));
+        const col = def.id === 'Dash' ? '#FFFFFF' : def.activeColor;
+        if (def.type === 'text') {
+          const multi = def.label.length > 1;
+          const t = el('text', {
+            x: 0,
+            y: multi ? 7.8 : 9.6,
+            'text-anchor': 'middle',
+            'font-family': '"Segoe UI", "Arial Narrow", "Roboto", sans-serif',
+            'font-weight': '500',
+            'font-size': multi ? '21.5' : '27.5',
+            'letter-spacing': multi ? '-0.6' : '0',
+            fill: col
+          });
+          t.textContent = def.label;
+          tpl.appendChild(t);
+        } else if (def.type === 'dash') {
+          tpl.appendChild(buildDashIcon('#FFFFFF', 0, 0, 1.12));
+        } else if (def.type === 'taunt') {
+          tpl.appendChild(buildTauntIcon(col, 0, 0, 0.96));
+        } else if (def.type === 'shield') {
+          tpl.appendChild(buildShieldIcon(col, 0, 0, 0.96, '#FFFFFF'));
+        }
+        defs.appendChild(tpl);
+      }
 
       svg.appendChild(defs);
 
-      // 1. Outer translucent light-grey rounded panel
+      // 1. Outer soft borderless translucent frosted light-grey rounded panel
       this.panelRect = el('rect', {
         x: 4, y: 4,
         width: LOGICAL_WIDTH - 8,
         height: LOGICAL_HEIGHT - 8,
-        rx: 18, ry: 18,
-        fill: `rgba(224, 224, 228, ${this.config.panelOpacity})`,
-        stroke: 'rgba(255, 255, 255, 0.35)',
-        'stroke-width': 1.2
+        rx: 16, ry: 16,
+        fill: `rgba(232, 232, 234, ${this.config.panelOpacity})`,
+        stroke: 'none'
       });
       svg.appendChild(this.panelRect);
 
@@ -255,37 +330,32 @@
       const gatePathD = buildGatePath();
       svg.appendChild(el('path', {
         d: gatePathD,
-        fill: 'rgba(122, 122, 126, 0.86)',
-        stroke: '#2E2E33',
-        'stroke-width': 4.8,
-        'stroke-linejoin': 'round'
-      }));
-      svg.appendChild(el('path', {
-        d: gatePathD,
-        fill: 'none',
-        stroke: '#D6D6DA',
+        fill: 'rgba(126, 126, 130, 0.82)',
+        stroke: '#CECED2',
         'stroke-width': 2.6,
         'stroke-linejoin': 'round'
       }));
 
+      // 8 perimeter dots + subtle center dot (5)
       const gateDotsGroup = el('g', { class: 'gate-dots' });
-      for (const d of [7, 8, 9, 4, 6, 1, 2, 3]) {
+      for (const d of [7, 8, 9, 4, 6, 1, 2, 3, 5]) {
         const pt = DIR_POS[d];
         gateDotsGroup.appendChild(el('circle', {
-          cx: pt.x, cy: pt.y, r: 5.4,
-          fill: '#DCDCE0',
-          stroke: '#3A3A40',
-          'stroke-width': 1.3
+          cx: pt.x, cy: pt.y,
+          r: d === 5 ? 4.3 : 4.8,
+          fill: '#D2D2D6',
+          stroke: 'rgba(90, 90, 98, 0.52)',
+          'stroke-width': 0.85
         }));
       }
       svg.appendChild(gateDotsGroup);
 
-      // 3. Pre-allocated SVG node pool for zero-churn 60fps trail rendering
+      // 3. Pre-allocated SVG sub-chord line pool (zero linearGradient paint-server thrashing)
       this.trailGroup = el('g', { class: 'stick-trail-layer' });
       this.trailOriginDot = el('circle', { style: 'display:none;' });
-      this.trailGroup.appendChild(this.trailOriginDot);
       this.trailLinePool = [];
-      for (let i = 0; i < MAX_TRAIL_SEGMENTS; i++) {
+      const totalLines = MAX_TRAIL_SEGMENTS * SUB_CHORDS;
+      for (let i = 0; i < totalLines; i++) {
         const lineNode = el('line', {
           'stroke-linecap': 'round',
           style: 'display:none;'
@@ -293,109 +363,114 @@
         this.trailLinePool.push(lineNode);
         this.trailGroup.appendChild(lineNode);
       }
+      this.trailGroup.appendChild(this.trailOriginDot);
       svg.appendChild(this.trailGroup);
 
-      // 4. Glossy 3D orange-red arcade ball-top + optional Dash runner badge
+      // 4. Glossy 3D orange-red marble ball-top (+ motion-blur ghost + unified 9-button follower badge!)
+      this.ballGhostGroup = el('g', {
+        transform: `translate(${GX}, ${GY})`,
+        style: 'display:none;'
+      });
+      this.ballGhostGroup.appendChild(el('circle', {
+        cx: 0, cy: 0, r: 21,
+        fill: `url(#${uid}_ball)`,
+        stroke: 'rgba(118, 22, 6, 0.85)',
+        'stroke-width': 1.0
+      }));
+      svg.appendChild(this.ballGhostGroup);
+
       this.ballGroup = el('g', {
         transform: `translate(${GX}, ${GY})`,
         filter: `url(#${uid}_shadow)`
       });
-      this.ballCircle = el('circle', {
-        cx: 0, cy: 0, r: 21.5,
+      this.ballGroup.appendChild(el('circle', {
+        cx: 0, cy: 0, r: 21,
         fill: `url(#${uid}_ball)`,
-        stroke: '#400A00',
-        'stroke-width': 1.5
-      });
-      this.ballGroup.appendChild(this.ballCircle);
-
-      this.ballDashOverlay = el('g', { style: 'display:none;' });
-      this.ballDashOverlay.appendChild(el('circle', {
-        cx: 0, cy: 0, r: 21.5,
-        fill: 'rgba(20, 20, 24, 0.72)',
-        stroke: '#FFFFFF',
-        'stroke-width': 2.4
+        stroke: 'rgba(118, 22, 6, 0.85)',
+        'stroke-width': 1.2
       }));
-      this.ballDashOverlay.appendChild(buildDashIcon('#FFFFFF', 0, 0, 1.15));
-      this.ballGroup.appendChild(this.ballDashOverlay);
+
+      // Unified 9-button ball-top follower overlay: mounted INSIDE ballGroup so ALL buttons move 1:1 with the red ball!
+      this.ballButtonOverlay = el('g', { style: 'display:none;', transform: 'scale(1)' });
+      this.ballButtonUse = el('use');
+      this.ballButtonOverlay.appendChild(this.ballButtonUse);
+      this.ballGroup.appendChild(this.ballButtonOverlay);
 
       svg.appendChild(this.ballGroup);
 
-      // 5. Right side: 9 GGST circular buttons (4 + 4 + 1)
+      // 5. Right side: 9 GGST circular buttons with press-pop & release-squash bounce
       const btnLayer = el('g', { class: 'buttons-layer' });
       for (const def of BUTTON_DEFS) {
-        const bg = el('g', {
+        const posGroup = el('g', {
           class: `ggst-btn ggst-btn-${def.id}`,
-          'data-action': def.id
+          'data-action': def.id,
+          transform: `translate(${def.x}, ${def.y})`
         });
+        const scaleGroup = el('g', { transform: 'scale(1)' });
 
         const baseCircle = el('circle', {
-          cx: def.x, cy: def.y, r: 22.5,
+          cx: 0, cy: 0, r: 20.5,
           fill: `url(#${uid}_btn)`,
-          stroke: '#060608',
-          'stroke-width': 1.8,
           filter: `url(#${uid}_shadow)`
         });
-        bg.appendChild(baseCircle);
-
-        const innerRing = el('circle', {
-          cx: def.x, cy: def.y, r: 20.6,
-          fill: 'none',
-          stroke: 'rgba(255,255,255,0.12)',
-          'stroke-width': 1.1
-        });
-        bg.appendChild(innerRing);
+        scaleGroup.appendChild(baseCircle);
 
         const tintCircle = el('circle', {
-          cx: def.x, cy: def.y, r: 21.2,
+          cx: 0, cy: 0, r: 19.6,
           fill: def.color,
           opacity: 0
         });
-        bg.appendChild(tintCircle);
+        scaleGroup.appendChild(tintCircle);
 
-        const activeRing = el('circle', {
-          cx: def.x, cy: def.y, r: 22.8,
+        const rimCircle = el('circle', {
+          cx: 0, cy: 0, r: 20.5,
           fill: 'none',
-          stroke: '#FFFFFF',
-          'stroke-width': 2.8,
-          opacity: 0,
-          filter: `url(#${uid}_glow)`
+          stroke: 'rgba(175, 180, 190, 0.53)',
+          'stroke-width': 1.5
         });
-        bg.appendChild(activeRing);
+        scaleGroup.appendChild(rimCircle);
 
         let glyphNode;
         if (def.type === 'text') {
+          const multi = def.label.length > 1;
           glyphNode = el('text', {
-            x: def.x,
-            y: def.y + (def.label.length > 1 ? 7.5 : 9),
+            x: 0,
+            y: multi ? 7.2 : 8.8,
             'text-anchor': 'middle',
             'font-family': '"Segoe UI", "Arial Narrow", "Roboto", sans-serif',
-            'font-weight': def.label.length > 1 ? '600' : '500',
-            'font-size': def.label.length > 1 ? '21.5' : '27',
-            'letter-spacing': def.label.length > 1 ? '-0.8' : '0',
+            'font-weight': '400',
+            'font-size': multi ? '20.5' : '25.5',
+            'letter-spacing': multi ? '-0.6' : '0',
             fill: def.color
           });
           glyphNode.textContent = def.label;
-          bg.appendChild(glyphNode);
+          scaleGroup.appendChild(glyphNode);
         } else if (def.type === 'dash') {
-          glyphNode = buildDashIcon(def.color, def.x, def.y, 1.12);
-          bg.appendChild(glyphNode);
+          glyphNode = buildDashIcon(def.color, 0, 0, 1.04);
+          scaleGroup.appendChild(glyphNode);
         } else if (def.type === 'taunt') {
-          glyphNode = buildTauntIcon(def.color, def.x, def.y);
-          bg.appendChild(glyphNode);
+          glyphNode = buildTauntIcon(def.color, 0, 0, 0.94);
+          scaleGroup.appendChild(glyphNode);
         } else if (def.type === 'shield') {
-          glyphNode = buildShieldIcon(def.color, def.x, def.y);
-          bg.appendChild(glyphNode);
+          glyphNode = buildShieldIcon(def.color, 0, 0, 0.94, def.color);
+          scaleGroup.appendChild(glyphNode);
         }
 
-        btnLayer.appendChild(bg);
+        posGroup.appendChild(scaleGroup);
+        btnLayer.appendChild(posGroup);
         this.buttonNodes.set(def.id, {
           def,
-          bg,
-          baseCircle,
+          scaleGroup,
           tintCircle,
-          activeRing,
+          rimCircle,
           glyphNode,
-          pressed: false
+          pressed: false,
+          pressOrder: 0,
+          currentScale: 1.0,
+          animStartScale: 1.0,
+          pressStartAt: 0,
+          releaseStartAt: 0,
+          animating: false
         });
       }
       svg.appendChild(btnLayer);
@@ -409,25 +484,25 @@
       if (!appearance) return;
       Object.assign(this.config, appearance);
 
-      const opacity = Math.max(0, Math.min(1, Number(this.config.panelOpacity ?? 0.48)));
-      const scale = Math.max(0.5, Math.min(2.5, Number(this.config.scale ?? 1.0)));
+      const opacity = clamp(Number(this.config.panelOpacity ?? 0.44), 0, 1);
+      const scale = clamp(Number(this.config.scale ?? 1.0), 0.5, 2.5);
 
-      this.panelRect.setAttribute('fill', `rgba(224, 224, 228, ${opacity.toFixed(3)})`);
-      this.panelRect.setAttribute('stroke', opacity <= 0.02 ? 'none' : `rgba(255, 255, 255, ${(opacity * 0.65).toFixed(3)})`);
-
+      this.panelRect.setAttribute('fill', `rgba(232, 232, 234, ${opacity.toFixed(3)})`);
       this.wrapper.style.transform = `scale(${scale})`;
       this.wrapper.style.width = `${LOGICAL_WIDTH}px`;
       this.wrapper.style.height = `${LOGICAL_HEIGHT}px`;
 
       if (!this.config.showStickTrail) {
         this._hideAllTrailNodes();
-        this._stopLoop();
-      } else if (this.trailSegments.length > 0) {
+      }
+      this._updateBallButtonBadge(performance.now(), false);
+
+      if (this._needsLoop()) {
         this._renderTrail(performance.now());
         this._ensureLoop();
+      } else {
+        this._stopLoop();
       }
-
-      this._updateDashBall();
     }
 
     updateInputState(state) {
@@ -438,11 +513,24 @@
       }
 
       const now = performance.now();
-      const newDir = (state.direction >= 1 && state.direction <= 9) ? state.direction : 5;
+      const isInitial = !this.hasInitializedState;
+      this.hasInitializedState = true;
 
-      if (newDir !== this.currentDir) {
+      const newDir = (state.direction >= 1 && state.direction <= 9) ? state.direction : 5;
+      const targetPt = DIR_POS[newDir] || DIR_POS[5];
+
+      if (isInitial) {
+        this.currentDir = newDir;
+        this.ballPrevPos = { x: targetPt.x, y: targetPt.y };
+        this.ballTargetPos = { x: targetPt.x, y: targetPt.y };
+        this.ballCurrentPos = { x: targetPt.x, y: targetPt.y };
+        this.ballGliding = false;
+        this.ballGroup.setAttribute('transform', `translate(${targetPt.x}, ${targetPt.y})`);
+        this.ballGhostGroup.style.display = 'none';
+      } else if (newDir !== this.currentDir) {
+        const prevDir = this.currentDir;
         this.trailSegments.push({
-          fromDir: this.currentDir,
+          fromDir: prevDir,
           toDir: newDir,
           createdAt: now
         });
@@ -451,36 +539,110 @@
         }
         this.currentDir = newDir;
 
-        const pt = DIR_POS[newDir] || DIR_POS[5];
-        this.ballGroup.setAttribute('transform', `translate(${pt.x}, ${pt.y})`);
+        const prevPt = DIR_POS[prevDir] || DIR_POS[5];
+        this.ballPrevPos = { x: prevPt.x, y: prevPt.y };
+        this.ballTargetPos = { x: targetPt.x, y: targetPt.y };
+        this.ballMoveStartAt = now;
+        this.ballGliding = true;
+        this._updateBallGlide(now + 10);
 
         if (this.config.showStickTrail) {
-          // Draw fresh segment immediately with 0ms delay, then run 60fps decay loop
-          this.lastTrailFrameAt = now;
           this._renderTrail(now);
-          this._ensureLoop();
         }
       }
 
       const activeSet = new Set(state.activeButtons || []);
       this.activeButtons = activeSet;
+      let newlyPressedAny = false;
 
       for (const [id, entry] of this.buttonNodes.entries()) {
         const pressed = activeSet.has(id);
-        if (entry.pressed !== pressed) {
+        const wasPressed = entry.pressed;
+        if (wasPressed !== pressed) {
+          if (pressed && !wasPressed) {
+            entry.pressOrder = ++this.buttonPressCounter;
+            newlyPressedAny = true;
+          }
           entry.pressed = pressed;
-          this._applyButtonVisual(entry, pressed);
+          this._applyButtonVisual(entry, pressed, now, isInitial);
         }
       }
 
-      this._updateDashBall();
+      this._updateBallButtonBadge(now, !isInitial && newlyPressedAny);
+
+      // Do NOT overwrite this.lastFrameAt here so rapid sub-16ms inputs never starve _tick!
+      if (this._needsLoop()) {
+        this._ensureLoop();
+      }
     }
 
-    _applyButtonVisual(entry, pressed) {
-      const { def, tintCircle, activeRing, glyphNode } = entry;
+    _updateBallButtonBadge(now, triggerPop) {
+      if (!this.config.showDashOnBall) {
+        this.ballButtonOverlay.style.display = 'none';
+        this.ballButtonUse.removeAttribute('href');
+        this.ballButtonUse.removeAttributeNS(XLINK_NS, 'href');
+        this.activeBallBadgeId = null;
+        this.ballBadgePopping = false;
+        return;
+      }
+
+      let winner = null;
+      for (const entry of this.buttonNodes.values()) {
+        if (!entry.pressed) continue;
+        if (!winner ||
+            entry.pressOrder > winner.pressOrder ||
+            (entry.pressOrder === winner.pressOrder && entry.def.prio > winner.def.prio)) {
+          winner = entry;
+        }
+      }
+
+      if (!winner) {
+        this.ballButtonOverlay.style.display = 'none';
+        this.ballButtonUse.removeAttribute('href');
+        this.ballButtonUse.removeAttributeNS(XLINK_NS, 'href');
+        this.activeBallBadgeId = null;
+        this.ballBadgePopping = false;
+        return;
+      }
+
+      const nextId = winner.def.id;
+      const switched = this.activeBallBadgeId !== nextId;
+      if (switched) {
+        const href = `#${this.uid}_badge_${nextId}`;
+        this.ballButtonUse.setAttribute('href', href);
+        this.ballButtonUse.setAttributeNS(XLINK_NS, 'xlink:href', href);
+        this.activeBallBadgeId = nextId;
+      }
+
+      this.ballButtonOverlay.style.display = 'inline';
+
+      if (triggerPop && switched) {
+        this.ballBadgePopStartAt = now;
+        this.ballBadgePopping = true;
+        this.ballButtonOverlay.setAttribute('transform', 'scale(1.090)');
+      } else if (!this.ballBadgePopping) {
+        this.ballButtonOverlay.setAttribute('transform', 'scale(1)');
+      }
+    }
+
+    _updateBallBadgePop(now) {
+      const t = clamp((now - this.ballBadgePopStartAt) / BALL_BADGE_POP_MS, 0, 1);
+      if (t >= 1) {
+        this.ballButtonOverlay.setAttribute('transform', 'scale(1)');
+        this.ballBadgePopping = false;
+        return;
+      }
+      const s = lerp(1.09, 1.0, t);
+      this.ballButtonOverlay.setAttribute('transform', `scale(${s.toFixed(3)})`);
+    }
+
+    _applyButtonVisual(entry, pressed, now, isInitial) {
+      const { def, tintCircle, rimCircle, glyphNode, scaleGroup } = entry;
       if (pressed) {
-        tintCircle.setAttribute('opacity', def.id === 'Dash' ? '0.28' : '0.32');
-        activeRing.setAttribute('opacity', '1');
+        const isDash = def.id === 'Dash';
+        tintCircle.setAttribute('opacity', isDash ? '0.16' : '0.08');
+        rimCircle.setAttribute('stroke', isDash ? 'rgba(240, 242, 248, 0.96)' : 'rgba(188, 194, 204, 0.86)');
+        rimCircle.setAttribute('stroke-width', '1.9');
         if (def.type === 'text') {
           glyphNode.setAttribute('fill', def.activeColor);
         } else if (def.type === 'dash') {
@@ -500,7 +662,8 @@
         }
       } else {
         tintCircle.setAttribute('opacity', '0');
-        activeRing.setAttribute('opacity', '0');
+        rimCircle.setAttribute('stroke', 'rgba(175, 180, 190, 0.53)');
+        rimCircle.setAttribute('stroke-width', '1.5');
         if (def.type === 'text') {
           glyphNode.setAttribute('fill', def.color);
         } else if (def.type === 'dash') {
@@ -519,11 +682,68 @@
           }
         }
       }
+
+      if (isInitial) {
+        const s = pressed ? BTN_PRESSED_SCALE : 1.0;
+        entry.currentScale = s;
+        entry.animating = false;
+        scaleGroup.setAttribute('transform', `scale(${s.toFixed(3)})`);
+        return;
+      }
+
+      if (pressed) {
+        entry.pressStartAt = now;
+        entry.animStartScale = entry.currentScale;
+        entry.animating = true;
+        this._updateButtonScale(entry, now + 14);
+      } else {
+        entry.releaseStartAt = now;
+        entry.currentScale = BTN_RELEASE_MIN_SCALE;
+        entry.animating = true;
+        scaleGroup.setAttribute('transform', `scale(${BTN_RELEASE_MIN_SCALE.toFixed(3)})`);
+      }
     }
 
-    _updateDashBall() {
-      const showDash = Boolean(this.config.showDashOnBall) && this.activeButtons.has('Dash');
-      this.ballDashOverlay.style.display = showDash ? 'inline' : 'none';
+    _updateButtonScale(entry, now) {
+      if (entry.pressed) {
+        const t = clamp((now - entry.pressStartAt) / BTN_PRESS_POP_MS, 0, 1);
+        const ease = 1 - (1 - t) * (1 - t);
+        const s = lerp(entry.animStartScale, BTN_PRESSED_SCALE, ease);
+        entry.currentScale = s;
+        entry.scaleGroup.setAttribute('transform', `scale(${s.toFixed(3)})`);
+        if (t >= 1) entry.animating = false;
+      } else {
+        const t = clamp((now - entry.releaseStartAt) / BTN_RELEASE_BOUNCE_MS, 0, 1);
+        const ease = 1 - Math.pow(1 - t, 2.2);
+        const s = lerp(BTN_RELEASE_MIN_SCALE, 1.0, ease);
+        entry.currentScale = s;
+        entry.scaleGroup.setAttribute('transform', `scale(${s.toFixed(3)})`);
+        if (t >= 1) entry.animating = false;
+      }
+    }
+
+    _updateBallGlide(now) {
+      const t = clamp((now - this.ballMoveStartAt) / BALL_GLIDE_MS, 0, 1);
+      if (t >= 1) {
+        this.ballCurrentPos = { x: this.ballTargetPos.x, y: this.ballTargetPos.y };
+        this.ballGliding = false;
+        this.ballGroup.setAttribute('transform', `translate(${this.ballTargetPos.x}, ${this.ballTargetPos.y})`);
+        this.ballGhostGroup.style.display = 'none';
+        return;
+      }
+
+      const ease = 1 - (1 - t) * (1 - t);
+      const cx = lerp(this.ballPrevPos.x, this.ballTargetPos.x, ease);
+      const cy = lerp(this.ballPrevPos.y, this.ballTargetPos.y, ease);
+      this.ballCurrentPos = { x: cx, y: cy };
+      this.ballGroup.setAttribute('transform', `translate(${cx.toFixed(2)}, ${cy.toFixed(2)})`);
+
+      const ghostEase = ease * 0.45;
+      const gx = lerp(this.ballPrevPos.x, this.ballTargetPos.x, ghostEase);
+      const gy = lerp(this.ballPrevPos.y, this.ballTargetPos.y, ghostEase);
+      this.ballGhostGroup.setAttribute('transform', `translate(${gx.toFixed(2)}, ${gy.toFixed(2)})`);
+      this.ballGhostGroup.setAttribute('opacity', ((1 - t) * 0.36).toFixed(3));
+      this.ballGhostGroup.style.display = 'inline';
     }
 
     _hideAllTrailNodes() {
@@ -534,54 +754,91 @@
     }
 
     _renderTrail(now) {
-      const duration = Math.max(60, Number(this.config.trailDurationMs ?? 320));
-      let writeIdx = 0;
+      const duration = Math.max(60, Number(this.config.trailDurationMs ?? 340));
+      let n = 0;
       for (let i = 0; i < this.trailSegments.length; i++) {
         if ((now - this.trailSegments[i].createdAt) <= duration) {
-          this.trailSegments[writeIdx++] = this.trailSegments[i];
+          this.trailSegments[n++] = this.trailSegments[i];
         }
       }
-      this.trailSegments.length = writeIdx;
+      this.trailSegments.length = n;
 
-      if (!this.config.showStickTrail || writeIdx === 0) {
+      if (!this.config.showStickTrail || n === 0) {
         this._hideAllTrailNodes();
         return;
       }
 
-      for (let i = 0; i < writeIdx; i++) {
+      let poolIdx = 0;
+      for (let i = 0; i < n; i++) {
         const seg = this.trailSegments[i];
-        const ageRatio = Math.max(0, Math.min(1, (now - seg.createdAt) / duration));
-        const pFrom = DIR_POS[seg.fromDir] || DIR_POS[5];
-        const pTo = DIR_POS[seg.toDir] || DIR_POS[5];
+        const timeAge = clamp((now - seg.createdAt) / duration, 0, 1);
+        const hopsTo = (n - 1) - i;
+        const hopsFrom = hopsTo + 1;
 
-        const strokeWidth = lerp(14.5, 3.5, Math.pow(ageRatio, 1.35));
-        const color = trailColor(ageRatio);
-        const opacity = ageRatio > 0.78 ? lerp(1.0, 0.0, (ageRatio - 0.78) / 0.22) : 1.0;
+        const chainTailPressure = n > 5 ? clamp((hopsTo - 3) / 6.0, 0, 0.85) : 0;
+        const age = Math.max(timeAge, chainTailPressure);
+
+        const pFrom = DIR_POS[seg.fromDir] || DIR_POS[5];
+        const pTo = (i === n - 1 && this.ballGliding)
+          ? this.ballCurrentPos
+          : (DIR_POS[seg.toDir] || DIR_POS[5]);
+
+        const strokeWidth = age < 0.45
+          ? lerp(12.8, 10.6, age / 0.45)
+          : lerp(10.6, 2.8, (age - 0.45) / 0.55);
+        const opacity = age < 0.68
+          ? 1.0
+          : lerp(1.0, 0.10, (age - 0.68) / 0.32);
+
+        const widthStr = strokeWidth.toFixed(2);
         const opacityStr = opacity.toFixed(3);
 
-        const lineNode = this.trailLinePool[i];
-        lineNode.setAttribute('x1', pFrom.x);
-        lineNode.setAttribute('y1', pFrom.y);
-        lineNode.setAttribute('x2', pTo.x);
-        lineNode.setAttribute('y2', pTo.y);
-        lineNode.setAttribute('stroke', color);
-        lineNode.setAttribute('stroke-width', strokeWidth.toFixed(2));
-        lineNode.setAttribute('opacity', opacityStr);
-        lineNode.style.display = 'inline';
+        const colFrom = getNodeColorPosition(hopsFrom, n);
+        const colTo = getNodeColorPosition(hopsTo, n);
+
+        for (let sub = 0; sub < SUB_CHORDS; sub++) {
+          const u0 = sub / SUB_CHORDS;
+          const u1 = (sub + 1) / SUB_CHORDS;
+          const uMid = (u0 + u1) * 0.5;
+          const colPos = lerp(colFrom, colTo, uMid);
+          const colIdx = clamp(Math.round(colPos * (COLOR_STEPS - 1)), 0, COLOR_STEPS - 1);
+
+          const lineNode = this.trailLinePool[poolIdx++];
+          lineNode.setAttribute('x1', lerp(pFrom.x, pTo.x, u0).toFixed(2));
+          lineNode.setAttribute('y1', lerp(pFrom.y, pTo.y, u0).toFixed(2));
+          lineNode.setAttribute('x2', lerp(pFrom.x, pTo.x, u1).toFixed(2));
+          lineNode.setAttribute('y2', lerp(pFrom.y, pTo.y, u1).toFixed(2));
+          lineNode.setAttribute('stroke', SPECTRUM_CSS[colIdx]);
+          lineNode.setAttribute('stroke-width', widthStr);
+          lineNode.setAttribute('opacity', opacityStr);
+          lineNode.style.display = 'inline';
+        }
 
         if (i === 0) {
+          const tailColIdx = clamp(Math.round(colFrom * (COLOR_STEPS - 1)), 0, COLOR_STEPS - 1);
+          const dotR = Math.max(strokeWidth * 0.56, age < 0.70 ? 5.0 : strokeWidth * 0.52);
           this.trailOriginDot.setAttribute('cx', pFrom.x);
           this.trailOriginDot.setAttribute('cy', pFrom.y);
-          this.trailOriginDot.setAttribute('r', (strokeWidth * 0.68).toFixed(2));
-          this.trailOriginDot.setAttribute('fill', color);
+          this.trailOriginDot.setAttribute('r', dotR.toFixed(2));
+          this.trailOriginDot.setAttribute('fill', SPECTRUM_CSS[tailColIdx]);
           this.trailOriginDot.setAttribute('opacity', opacityStr);
           this.trailOriginDot.style.display = 'inline';
         }
       }
 
-      for (let i = writeIdx; i < MAX_TRAIL_SEGMENTS; i++) {
+      for (let i = poolIdx; i < this.trailLinePool.length; i++) {
         this.trailLinePool[i].style.display = 'none';
       }
+    }
+
+    _needsLoop() {
+      if (this.ballGliding) return true;
+      if (this.ballBadgePopping) return true;
+      if (this.config.showStickTrail && this.trailSegments.length > 0) return true;
+      for (const entry of this.buttonNodes.values()) {
+        if (entry.animating) return true;
+      }
+      return false;
     }
 
     _ensureLoop() {
@@ -598,17 +855,31 @@
 
     _tick(now) {
       this.rafId = null;
-      if (this.destroyed || !this.config.showStickTrail) {
-        return;
+      if (this.destroyed) return;
+
+      if (this.lastFrameAt <= 0 || now < this.lastFrameAt || (now - this.lastFrameAt) >= MIN_FRAME_MS) {
+        this.lastFrameAt = now;
+
+        if (this.ballGliding) {
+          this._updateBallGlide(now);
+        }
+        if (this.ballBadgePopping) {
+          this._updateBallBadgePop(now);
+        }
+        if (this.config.showStickTrail && (this.trailSegments.length > 0 || this.ballGliding)) {
+          this._renderTrail(now);
+        }
+        for (const entry of this.buttonNodes.values()) {
+          if (entry.animating) {
+            this._updateButtonScale(entry, now);
+          }
+        }
       }
 
-      if ((now - this.lastTrailFrameAt) >= MIN_TRAIL_FRAME_MS) {
-        this.lastTrailFrameAt = now;
-        this._renderTrail(now);
-      }
-
-      if (this.trailSegments.length > 0) {
+      if (this._needsLoop()) {
         this.rafId = requestAnimationFrame(this._tickBound);
+      } else {
+        this.lastFrameAt = 0;
       }
     }
 

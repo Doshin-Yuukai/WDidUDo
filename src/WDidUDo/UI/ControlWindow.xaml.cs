@@ -12,7 +12,8 @@ public partial class ControlWindow : Window
     private readonly InputStateEngine _engine;
     private readonly LocalOverlayServer _server;
     private readonly TrayIconManager _tray;
-    private long _lastSequence = -1;
+    private readonly Action _refreshStatusAction;
+    private int _statusRefreshPending;
     private bool _suppressUiEvents;
 
     public ControlWindow(
@@ -30,6 +31,7 @@ public partial class ControlWindow : Window
         _engine = engine;
         _server = server;
         _tray = tray;
+        _refreshStatusAction = RefreshLiveStatusOnUi;
         Icon = _tray.WindowIconSource;
 
         TxtObsUrl.Text = _server.OverlayUrl;
@@ -82,26 +84,31 @@ public partial class ControlWindow : Window
 
     private void OnStateChanged(InputSnapshot snapshot)
     {
+        _ = snapshot;
         // Skip UI text redraws while minimized to tray to keep background footprint minimal
         if (!IsVisible) return;
-        Dispatcher.BeginInvoke(() =>
+        if (Interlocked.Exchange(ref _statusRefreshPending, 1) == 0)
         {
-            if (!IsVisible || snapshot.Sequence < _lastSequence) return;
-            _lastSequence = snapshot.Sequence;
-            UpdateStatus(snapshot);
-        });
+            Dispatcher.BeginInvoke(_refreshStatusAction);
+        }
     }
 
     private void OnClientsChanged()
     {
         if (!IsVisible) return;
-        Dispatcher.BeginInvoke(() =>
+        if (Interlocked.Exchange(ref _statusRefreshPending, 1) == 0)
         {
-            if (IsVisible)
-            {
-                UpdateStatus(_engine.GetSnapshot());
-            }
-        });
+            Dispatcher.BeginInvoke(_refreshStatusAction);
+        }
+    }
+
+    private void RefreshLiveStatusOnUi()
+    {
+        Interlocked.Exchange(ref _statusRefreshPending, 0);
+        if (IsVisible)
+        {
+            UpdateStatus(_engine.GetSnapshot());
+        }
     }
 
     private void OnConfigChanged(AppConfig config)

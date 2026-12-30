@@ -136,9 +136,9 @@
     }
 
     const app = cfg.appearance || {};
-    const opPct = Math.round((app.panelOpacity ?? 0.48) * 100);
+    const opPct = Math.round((app.panelOpacity ?? 0.44) * 100);
     const scPct = Math.round((app.scale ?? 1.0) * 100);
-    const trMs = Math.round(app.trailDurationMs ?? 320);
+    const trMs = Math.round(app.trailDurationMs ?? 340);
 
     rngOpacity.value = opPct;
     valOpacity.textContent = `${opPct}%`;

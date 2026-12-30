@@ -9,7 +9,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\..\src\WDidUDo\WDidUDo.csproj" />
   </ItemGroup>
 

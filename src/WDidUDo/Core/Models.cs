@@ -1,4 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
+
+[assembly: InternalsVisibleTo("WDidUDo.Tests")]
 
 namespace WDidUDo.Core;
 
@@ -55,18 +58,21 @@ public static class ActionIds
 public sealed class OverlayAppearance
 {
     /// <summary>Outer translucent panel background opacity (0.0 to 1.0).</summary>
-    public double PanelOpacity { get; set; } = 0.48;
+    public double PanelOpacity { get; set; } = 0.44;
 
     /// <summary>Visual scale multiplier (0.5 to 2.5).</summary>
     public double Scale { get; set; } = 1.0;
 
-    /// <summary>Stick trail fade duration in milliseconds (matches GGST ~320ms / ~19F at 60fps).</summary>
-    public int TrailDurationMs { get; set; } = 320;
+    /// <summary>Stick trail fade duration in milliseconds (matches GGST ~340ms / ~20F at 60fps).</summary>
+    public int TrailDurationMs { get; set; } = 340;
 
-    /// <summary>Show authentic GGST purple->red polyline motion trail.</summary>
+    /// <summary>Show authentic GGST red->purple->blue polyline motion trail.</summary>
     public bool ShowStickTrail { get; set; } = true;
 
-    /// <summary>Overlay white runner icon onto the red ball when Dash is pressed (authentic GGST behavior).</summary>
+    /// <summary>
+    /// Overlay active button icons (P/K/S/HS/D/Dash/RC/Taunt/FD) directly onto the moving red stick ball-top
+    /// so any pressed button follows the stick everywhere (authentic GGST behavior).
+    /// </summary>
     public bool ShowDashOnBall { get; set; } = true;
 
     /// <summary>Desktop floating window X coordinate (null = default top-left 40px).</summary>

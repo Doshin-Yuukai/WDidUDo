@@ -6,24 +6,17 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <GarbageCollectionConserveMemory>9</GarbageCollectionConserveMemory>
     <AssemblyName>WDidUDo</AssemblyName>
     <RootNamespace>WDidUDo</RootNamespace>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <Version>1.2.1</Version>
     <Product>WDidUDo</Product>
     <Authors>Doshin-Yuukai</Authors>
     <Description>Guilty Gear -Strive- style 60fps keyboard &amp; virtual stick input monitor for OBS and desktop.</Description>
   </PropertyGroup>
-
-  <ItemGroup>
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <Using Remove="System.Windows.Forms" />
-    <Using Remove="System.Drawing" />
-  </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico">
